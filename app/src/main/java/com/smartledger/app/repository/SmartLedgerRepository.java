@@ -193,6 +193,10 @@ public class SmartLedgerRepository {
         return db.categoryRuleDao().getAll();
     }
 
+    public CategoryRule getRule(long id) {
+        return db.categoryRuleDao().getById(id);
+    }
+
     public long addRule(String keyword, String matchType, String matchField, long categoryId, long ledgerBookId) {
         CategoryRule rule = new CategoryRule();
         rule.keyword = clean(keyword);
@@ -203,6 +207,20 @@ public class SmartLedgerRepository {
         rule.enabled = true;
         rule.createdAtMillis = System.currentTimeMillis();
         return db.categoryRuleDao().insert(rule);
+    }
+
+    public void updateRule(long id, String keyword, String matchType, String matchField, long categoryId, long ledgerBookId, boolean enabled) {
+        CategoryRule rule = db.categoryRuleDao().getById(id);
+        if (rule == null) {
+            return;
+        }
+        rule.keyword = clean(keyword);
+        rule.matchType = matchType;
+        rule.matchField = MatchField.NOTE.equals(matchField) ? MatchField.NOTE : MatchField.MERCHANT;
+        rule.categoryId = categoryId;
+        rule.ledgerBookId = ledgerBookId;
+        rule.enabled = enabled;
+        db.categoryRuleDao().update(rule);
     }
 
     public void toggleRule(long id) {

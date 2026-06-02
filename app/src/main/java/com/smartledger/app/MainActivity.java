@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private ActivityMainBinding binding;
     private SmartLedgerRepository repository;
     private final Set<Long> expandedCategoryIds = new HashSet<>();
+    private final Set<Long> expandedRuleCategoryIds = new HashSet<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -388,14 +389,53 @@ public class MainActivity extends Activity {
 
         List<CategoryEntity> categories = repository.getCategories();
         List<LedgerBook> ledgers = repository.getLedgerBooks();
+        List<CategoryRule> rules = repository.getRules();
 
-        EditText keywordInput = input("关键词，例如 电影、午餐、滴滴");
+        Button addRule = button("新增规则");
+        addRule.setOnClickListener(v -> renderRuleForm(null));
+        binding.contentContainer.addView(addRule);
+
+        addText("现有规则", 18, true);
+        if (categories.isEmpty()) {
+            addText("还没有分类。请先到“分类”页面建立分类，再新增规则。", 14, false);
+            return;
+        }
+        if (rules.isEmpty()) {
+            addText("还没有自动分类规则。点击“新增规则”开始创建。", 14, false);
+            return;
+        }
+
+        renderRuleTree(categories, rules);
+    }
+
+    private void renderRuleForm(CategoryRule editing) {
+        boolean isEdit = editing != null;
+        resetContent(isEdit ? "编辑规则" : "新增规则");
+
+        List<CategoryEntity> categories = repository.getCategories();
+        List<LedgerBook> ledgers = repository.getLedgerBooks();
+
         Spinner fieldSpinner = spinner(new String[]{"备注", "商户"});
         Spinner matchTypeSpinner = spinner(new String[]{"包含关键词", "完全相等"});
+        EditText keywordInput = input("关键词，例如 电影、午餐、滴滴");
         Spinner categorySpinner = spinner(categoryOptions(categories));
         Spinner ledgerSpinner = spinner(namesOfLedgers(ledgers));
-        Button add = button("新增规则");
-        add.setOnClickListener(v -> {
+        CheckBox enabledCheck = new CheckBox(this);
+        enabledCheck.setText("启用规则");
+        enabledCheck.setTextSize(14);
+        enabledCheck.setChecked(true);
+
+        if (isEdit) {
+            keywordInput.setText(editing.keyword);
+            fieldSpinner.setSelection(MatchField.NOTE.equals(editing.matchField) ? 0 : 1);
+            matchTypeSpinner.setSelection(MatchType.CONTAINS.equals(editing.matchType) ? 0 : 1);
+            selectCategory(categorySpinner, categories, editing.categoryId);
+            selectLedger(ledgerSpinner, ledgers, editing.ledgerBookId);
+            enabledCheck.setChecked(editing.enabled);
+        }
+
+        Button save = button(isEdit ? "保存修改" : "保存规则");
+        save.setOnClickListener(v -> {
             String keyword = keywordInput.getText().toString().trim();
             Long categoryId = selectedCategory(categories, categorySpinner.getSelectedItemPosition());
             if (keyword.isEmpty()) {
@@ -406,13 +446,31 @@ public class MainActivity extends Activity {
                 toast("请选择目标分类");
                 return;
             }
+
             String matchField = fieldSpinner.getSelectedItemPosition() == 0 ? MatchField.NOTE : MatchField.MERCHANT;
             String matchType = matchTypeSpinner.getSelectedItemPosition() == 0 ? MatchType.CONTAINS : MatchType.EQUALS;
             long ledgerId = ledgers.get(ledgerSpinner.getSelectedItemPosition()).id;
-            repository.addRule(keyword, matchType, matchField, categoryId, ledgerId);
-            toast("规则已新增");
+
+            if (isEdit) {
+                repository.updateRule(editing.id, keyword, matchType, matchField, categoryId, ledgerId, enabledCheck.isChecked());
+                toast("规则已更新");
+            } else {
+                repository.addRule(keyword, matchType, matchField, categoryId, ledgerId);
+                toast("规则已新增");
+            }
             renderRules();
         });
+
+        Button delete = button("删除规则");
+        delete.setEnabled(isEdit);
+        delete.setOnClickListener(v -> {
+            repository.deleteRule(editing.id);
+            toast("规则已删除");
+            renderRules();
+        });
+
+        Button back = button("返回规则列表");
+        back.setOnClickListener(v -> renderRules());
 
         binding.contentContainer.addView(label("匹配内容"));
         binding.contentContainer.addView(fieldSpinner);
@@ -424,34 +482,110 @@ public class MainActivity extends Activity {
         binding.contentContainer.addView(categorySpinner);
         binding.contentContainer.addView(label("适用账本"));
         binding.contentContainer.addView(ledgerSpinner);
-        binding.contentContainer.addView(add);
-
-        addText("现有规则", 18, true);
-        for (CategoryRule rule : repository.getRules()) {
-            LinearLayout card = card();
-            card.addView(text((rule.enabled ? "启用" : "停用") + "  " + rule.keyword, 16, true));
-            card.addView(text("匹配内容：" + repository.matchFieldLabel(rule.matchField), 14, false));
-            card.addView(text("匹配方式：" + repository.defaultMatchTypeLabel(rule.matchType), 14, false));
-            card.addView(text("分类：" + repository.categoryName(rule.categoryId), 14, false));
-            card.addView(text("账本：" + repository.ledgerBookName(rule.ledgerBookId), 14, false));
-
-            LinearLayout actions = horizontal();
-            Button toggle = button(rule.enabled ? "停用" : "启用");
-            toggle.setOnClickListener(v -> {
-                repository.toggleRule(rule.id);
-                renderRules();
-            });
-            Button delete = button("删除");
-            delete.setOnClickListener(v -> {
-                repository.deleteRule(rule.id);
-                toast("规则已删除");
-                renderRules();
-            });
-            actions.addView(toggle);
-            actions.addView(delete);
-            card.addView(actions);
-            binding.contentContainer.addView(card);
+        binding.contentContainer.addView(enabledCheck);
+        binding.contentContainer.addView(save);
+        if (isEdit) {
+            binding.contentContainer.addView(delete);
         }
+        binding.contentContainer.addView(back);
+    }
+
+    private void renderRuleTree(List<CategoryEntity> categories, List<CategoryRule> rules) {
+        Map<Long, List<CategoryEntity>> children = new HashMap<>();
+        List<CategoryEntity> parents = new ArrayList<>();
+        for (CategoryEntity category : categories) {
+            if (category.parentId == null) {
+                parents.add(category);
+            } else {
+                List<CategoryEntity> list = children.get(category.parentId);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    children.put(category.parentId, list);
+                }
+                list.add(category);
+            }
+        }
+
+        for (CategoryEntity parent : parents) {
+            List<CategoryRule> parentRules = rulesForCategory(rules, parent.id);
+            List<CategoryEntity> childList = children.get(parent.id);
+            int totalRules = parentRules.size() + childRuleCount(rules, childList);
+            boolean parentExpanded = expandedRuleCategoryIds.contains(parent.id);
+
+            LinearLayout parentCard = card();
+            LinearLayout parentRow = horizontal();
+            parentRow.addView(text(parent.name + "（" + totalRules + " 条规则）", 16, true));
+            Button expand = button(parentExpanded ? "收起" : "展开");
+            expand.setOnClickListener(v -> toggleRuleCategory(parent.id));
+            parentRow.addView(expand);
+            parentCard.addView(parentRow);
+
+            if (parentExpanded) {
+                renderRuleRows(parentCard, parentRules);
+                if (childList != null) {
+                    for (CategoryEntity child : childList) {
+                        List<CategoryRule> childRules = rulesForCategory(rules, child.id);
+                        boolean childExpanded = expandedRuleCategoryIds.contains(child.id);
+                        LinearLayout childRow = horizontal();
+                        childRow.addView(text("  " + child.name + "（" + childRules.size() + " 条规则）", 15, true));
+                        Button childExpand = button(childExpanded ? "收起" : "展开");
+                        childExpand.setOnClickListener(v -> toggleRuleCategory(child.id));
+                        childRow.addView(childExpand);
+                        parentCard.addView(childRow);
+
+                        if (childExpanded) {
+                            renderRuleRows(parentCard, childRules);
+                        }
+                    }
+                }
+            }
+
+            binding.contentContainer.addView(parentCard);
+        }
+    }
+
+    private void renderRuleRows(LinearLayout container, List<CategoryRule> rules) {
+        for (CategoryRule rule : rules) {
+            LinearLayout row = horizontal();
+            String status = rule.enabled ? "" : "停用 ";
+            row.addView(text("    " + status + repository.matchFieldLabel(rule.matchField)
+                    + " / " + repository.defaultMatchTypeLabel(rule.matchType)
+                    + "：" + rule.keyword, 14, false));
+            Button edit = button("修改");
+            edit.setOnClickListener(v -> renderRuleForm(rule));
+            row.addView(edit);
+            container.addView(row);
+        }
+    }
+
+    private void toggleRuleCategory(long categoryId) {
+        if (expandedRuleCategoryIds.contains(categoryId)) {
+            expandedRuleCategoryIds.remove(categoryId);
+        } else {
+            expandedRuleCategoryIds.add(categoryId);
+        }
+        renderRules();
+    }
+
+    private List<CategoryRule> rulesForCategory(List<CategoryRule> rules, long categoryId) {
+        List<CategoryRule> result = new ArrayList<>();
+        for (CategoryRule rule : rules) {
+            if (rule.categoryId == categoryId) {
+                result.add(rule);
+            }
+        }
+        return result;
+    }
+
+    private int childRuleCount(List<CategoryRule> rules, List<CategoryEntity> children) {
+        if (children == null) {
+            return 0;
+        }
+        int count = 0;
+        for (CategoryEntity child : children) {
+            count += rulesForCategory(rules, child.id).size();
+        }
+        return count;
     }
 
     private void renderStats() {
